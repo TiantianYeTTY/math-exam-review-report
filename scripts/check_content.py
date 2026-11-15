@@ -16,10 +16,16 @@ md 模式覆盖交付前质检清单的前半部分（Stage 4 手工项之外的
      （2026-10-22 九年级定稿新增，硬规则 #21，错误档案 #31）
   10. 变式"易错"分段：凡"易错[：:]"不出现在行首 = 未独立成段违例
      （2026-10-22 九年级定稿新增，硬规则 #22，错误档案 #32）
+  11. 文档开头骨架（2026-11-15 新增，硬规则 #24，错误档案 #34）：首个非空行必须是
+     H1 文档大标题（禁止直接以"第X部分"开头）；前 8 行内必须有副标题行（含"基于 N 份"
+     + "逐题分析"）与引言句（"本资料基于"开头）；各级标题编号与名称之间禁止半角空格
+     （定稿用全角「　」）
 docx 模式（--docx）审计已生成的 Word：
   A. 图片尺寸 ≤ 上限（限高 IMG_MAX_H_CM 默认 5cm，宽度兜底 IMG_MAX_W_CM 默认 16cm，错误档案 #24）
   B. 每个条目头段之前有空段落（题目间换行 1 行，小节首条跳过，错误档案 #23）
   C. 图文同段且图在文字之前（pandoc implicit_figures 并段事故，错误档案 #22）
+  D. 文档骨架：首段=Heading 1 文档大标题（不得以"第X部分"开头）、前 4 个非空段含
+     副标题/引言、Heading 段编号与名称间无半角空格（2026-11-15 新增，硬规则 #24）
 返回码：0 = 全部通过；1 = 存在违例（逐条打印条目名与行号）
 """
 import io, os, re, sys
@@ -159,12 +165,29 @@ def check_md(md_path):
         if re.search(r'易错[：:]', s) and not re.match(r'^(?:\*\*|\*)?易错[：:]', s):
             problems.append(f'[L{i}] "易错"未独立成段（硬规则 #22，须换行另起一段）: {s[:80]}')
 
+    # 11) 文档开头骨架（2026-11-15 新增，硬规则 #24，错误档案 #34）：
+    #    首个非空行 = H1 文档大标题；前 8 行内 = 副标题行 + 引言句；标题禁半角空格分隔。
+    first_nonempty = next((l for l in lines if l.strip()), '')
+    if not first_nonempty.startswith('# '):
+        problems.append('文档缺 H1 大标题（首行应为「# {年级}{考型}考点梳理报告」，'
+                        '不得直接以部分标题或正文开头）')
+    elif re.match(r'^#\s*第[一二三四五六七八]部分', first_nonempty):
+        problems.append(f'首行是部分标题而非文档大标题: {first_nonempty[:50]}')
+    head8 = '\n'.join(lines[:8])
+    if not re.search(r'基于\s*\d+\s*份.*逐题分析', head8):
+        problems.append('文档开头缺副标题行（应为「（基于 N 份……试卷逐题分析 · 共 M 题）」）')
+    if not any(l.startswith('本资料基于') for l in lines[:8]):
+        problems.append('文档开头缺引言句（应为「本资料基于 …… 聚焦四个问题：考什么、怎么考、怎么错、怎么练。」）')
+    for i, ln in enumerate(lines, 1):
+        if re.match(r'^#{1,6} 第[一二三四五六七八]部分 ', ln) or re.match(r'^#{1,6} \d+\.\d+ ', ln):
+            problems.append(f'[L{i}] 标题用半角空格分隔编号（定稿为全角「　」）: {ln[:50]}')
+
     if problems:
         print(f'共 {len(problems)} 处违例：')
         for p in problems:
             print(' ', p)
         sys.exit(1)
-    print('全部通过：$ 配对 / 禁用字面 / TXX / 图片-答案顺序 / 图前有题干 / 图片存在 / 横线 / 编号连续 / 小问分段 / 易错分段')
+    print('全部通过：$ 配对 / 禁用字面 / TXX / 图片-答案顺序 / 图前有题干 / 图片存在 / 横线 / 编号连续 / 小问分段 / 易错分段 / 文档骨架')
 
 def check_docx(docx_path):
     from docx import Document
@@ -172,6 +195,34 @@ def check_docx(docx_path):
     from docx.shared import Cm
     problems = []
     doc = Document(docx_path)
+
+    # D) 文档骨架审计（2026-11-15 新增，硬规则 #24，错误档案 #34）：
+    #    首段=Heading 1 文档大标题（不得以"第X部分"开头）；前 4 个非空段含副标题/引言；
+    #    Heading 段编号与名称间无半角空格。
+    texts = [(p.text or '').strip() for p in doc.paragraphs]
+    idxs = [i for i, t in enumerate(texts) if t]
+    if not idxs:
+        problems.append('文档无正文段落，缺文档大标题')
+    else:
+        first_idx = idxs[0]
+        st = doc.paragraphs[first_idx].style
+        sname = st.name if st is not None else ''
+        first = texts[first_idx]
+        if not sname.startswith('Heading'):
+            problems.append(f'文档首段不是标题样式（{sname}），缺文档大标题: {first[:40]}')
+        elif re.match(r'^第[一二三四五六七八]部分', first):
+            problems.append(f'文档首段直接是部分标题，缺文档大标题: {first[:40]}')
+        head4 = ' '.join(texts[i] for i in idxs[:4])
+        if '逐题分析' not in head4 or '基于' not in head4:
+            problems.append('文档开头缺副标题行（应为「（基于 N 份……试卷逐题分析 · 共 M 题）」）')
+        if not any(texts[i].startswith('本资料基于') for i in idxs[:4]):
+            problems.append('文档开头缺引言句（应为「本资料基于 …… 聚焦四个问题：考什么、怎么考、怎么错、怎么练。」）')
+    for p in doc.paragraphs:
+        st = p.style.name if p.style is not None else ''
+        t = (p.text or '').strip()
+        if st.startswith('Heading') or st == 'Title':
+            if re.match(r'^第[一二三四五六七八]部分 ', t) or re.match(r'^\d+\.\d+ ', t):
+                problems.append(f'标题用半角空格分隔编号（定稿为全角「　」）: {t[:40]}')
 
     # A) 图片尺寸上限（错误档案 #24；限高为主默认 5cm，宽度仅防溢出兜底 16cm）
     max_w = Cm(float(os.environ.get('IMG_MAX_W_CM', '16')))
@@ -225,7 +276,7 @@ def check_docx(docx_path):
         for p in problems:
             print(' ', p)
         sys.exit(1)
-    print('docx 审计全部通过：图片尺寸上限 / 条目间空行 / 图文并段')
+    print('docx 审计全部通过：图片尺寸上限 / 条目间空行 / 图文并段 / 文档骨架')
 
 if __name__ == '__main__':
     if len(sys.argv) < 2:
