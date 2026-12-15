@@ -1,6 +1,6 @@
 # Designed by TiantianYe
 # -*- coding: utf-8 -*-
-"""【内容源自动质检】check_content.py review_content.md [images_dir]
+r"""【内容源自动质检】check_content.py review_content.md [images_dir]
        或【交付 docx 审计】check_content.py --docx 报告.docx
 md 模式覆盖交付前质检清单的前半部分（Stage 4 手工项之外的自动化部分）：
   1. $ 配对：逐行 $ 数量为偶数
@@ -20,12 +20,19 @@ md 模式覆盖交付前质检清单的前半部分（Stage 4 手工项之外的
      H1 文档大标题（禁止直接以"第X部分"开头）；前 8 行内必须有副标题行（含"基于 N 份"
      + "逐题分析"）与引言句（"本资料基于"开头）；各级标题编号与名称之间禁止半角空格
      （定稿用全角「　」）
+  12. 第一部分知识体系总览审计（2026-12-14 新增，硬规则 #32 收紧版，错误档案 #46/#53）：
+     只允许知识点清单 + 关键公式 + 考试方法句。拦截三类：①统计数量词
+     （"\d+道[，。；、）]"、"题量"、"份试卷"、"覆盖率"）；②表述黑名单（语言基础/高发区/
+     打通/主线/前置关系/三件套/核心判别工具/负系数变向/超前考查/个别学校）；③引号方向
+     （后引号 ” 多于前引号 “ = 双后引号连用违例，如 ”xxx”）
 docx 模式（--docx）审计已生成的 Word：
   A. 图片尺寸 ≤ 上限（限高 IMG_MAX_H_CM 默认 5cm，宽度兜底 IMG_MAX_W_CM 默认 16cm，错误档案 #24）
   B. 每个条目头段之前有空段落（题目间换行 1 行，小节首条跳过，错误档案 #23）
   C. 图文同段且图在文字之前（pandoc implicit_figures 并段事故，错误档案 #22）
   D. 文档骨架：首段=Heading 1 文档大标题（不得以"第X部分"开头）、前 4 个非空段含
      副标题/引言、Heading 段编号与名称间无半角空格（2026-11-15 新增，硬规则 #24）
+  E. 第一部分知识体系总览审计（2026-12-14 新增，硬规则 #32 收紧版）：同 md 第 12 项——
+     统计数量词 / 表述黑名单 / 引号方向，按"第一部分…第二部分"标题段界定范围
 返回码：0 = 全部通过；1 = 存在违例（逐条打印条目名与行号）
 """
 import io, os, re, sys
@@ -35,6 +42,42 @@ FORBIDDEN = ['版本：V', 'LaTeX 排版', '原始题图', '配套文件：逐�
 ENTRY_RE = re.compile(r'^\*\*（\d+）|^#### ')          # 3.2/3.3 条目头、变式头
 IMG_RE = re.compile(r'^!\[.*\]\(([^)]+)\)')
 ANS_RE = re.compile(r'\*\*答案[：:]')
+
+# 第一部分知识体系总览审计（硬规则 #32 收紧版，2026-12-14 八年级定稿）
+PART1_BAN = ['语言基础', '高发区', '打通', '主线', '前置关系', '三件套',
+             '核心判别工具', '负系数变向', '超前考查', '个别学校']
+PART1_STAT_RE = re.compile(r'\d+\s*道[，。；、）]|题量|份试卷|覆盖率|共\s*\d+\s*道')
+
+def part1_span(lines_or_texts):
+    """返回第一部分正文在序列中的 (start, end) 下标（不含两端标题行）。
+    文本元素为 str 或含 .text 属性的对象均可；md 标题行先剥掉 # 标记再匹配，
+    按"第一部分/第二部分"开头的标题界定。"""
+    a = b = None
+    for i, item in enumerate(lines_or_texts):
+        t = item if isinstance(item, str) else (getattr(item, 'text', '') or '')
+        t = re.sub(r'^#{1,6}\s*', '', t.strip())
+        if re.match(r'^第[一二三四五六七八]+部分', t):
+            if t.startswith('第一部分'):
+                a = i
+            elif a is not None and b is None:
+                b = i
+                break
+    if a is None:
+        return None
+    return (a + 1, b if b is not None else len(lines_or_texts))
+
+def part1_audit(text, where):
+    """对一段文本做第一部分违例扫描，返回违例描述列表。"""
+    out = []
+    for w in PART1_BAN:
+        if w in text:
+            out.append(f'{where} 第一部分黑名单表述 "{w}"（硬规则 #32 收紧版）: {text[:50]}')
+    m = PART1_STAT_RE.search(text)
+    if m:
+        out.append(f'{where} 第一部分统计数量词 "{m.group()}"（硬规则 #32）: {text[:50]}')
+    if text.count('\u201d') > text.count('\u201c'):
+        out.append(f'{where} 第一部分引号方向错误（后引号多于前引号，如 ”xxx” 连用）: {text[:50]}')
+    return out
 
 def check_md(md_path):
     lines = io.open(md_path, encoding='utf-8').read().split('\n')
@@ -182,12 +225,21 @@ def check_md(md_path):
         if re.match(r'^#{1,6} 第[一二三四五六七八]部分 ', ln) or re.match(r'^#{1,6} \d+\.\d+ ', ln):
             problems.append(f'[L{i}] 标题用半角空格分隔编号（定稿为全角「　」）: {ln[:50]}')
 
+    # 12) 第一部分知识体系总览审计（硬规则 #32 收紧版，错误档案 #46/#53）：
+    #     逐行扫统计数量词、黑名单表述、引号方向（范围 = "第一部分…"标题行至"第二部分…"标题行）
+    span = part1_span(lines)
+    if span is None:
+        problems.append('未找到"第一部分"标题行（第一部分知识体系总览缺失？）')
+    else:
+        for i in range(span[0], span[1]):
+            problems.extend(part1_audit(lines[i], f'[L{i+1}]'))
+
     if problems:
         print(f'共 {len(problems)} 处违例：')
         for p in problems:
             print(' ', p)
         sys.exit(1)
-    print('全部通过：$ 配对 / 禁用字面 / TXX / 图片-答案顺序 / 图前有题干 / 图片存在 / 横线 / 编号连续 / 小问分段 / 易错分段 / 文档骨架')
+    print('全部通过：$ 配对 / 禁用字面 / TXX / 图片-答案顺序 / 图前有题干 / 图片存在 / 横线 / 编号连续 / 小问分段 / 易错分段 / 文档骨架 / 第一部分审计')
 
 def check_docx(docx_path):
     from docx import Document
@@ -271,12 +323,21 @@ def check_docx(docx_path):
                     problems.append(f'条目「{p.text.strip()[:30]}…」前缺空段落（题目间必须换行 1 行）')
             new_section = False
 
+    # E) 第一部分知识体系总览审计（2026-12-14 新增，硬规则 #32 收紧版，错误档案 #46/#53）：
+    #    范围按"第一部分…/第二部分…"开头的段落界定，逐段扫统计数量词、黑名单表述、引号方向
+    span = part1_span([p.text or '' for p in doc.paragraphs])
+    if span is None:
+        problems.append('未找到"第一部分"标题段（第一部分知识体系总览缺失？）')
+    else:
+        for k in range(span[0], span[1]):
+            problems.extend(part1_audit(doc.paragraphs[k].text or '', f'段{k}'))
+
     if problems:
         print(f'docx 审计共 {len(problems)} 处违例：')
         for p in problems:
             print(' ', p)
         sys.exit(1)
-    print('docx 审计全部通过：图片尺寸上限 / 条目间空行 / 图文并段 / 文档骨架')
+    print('docx 审计全部通过：图片尺寸上限 / 条目间空行 / 图文并段 / 文档骨架 / 第一部分审计')
 
 if __name__ == '__main__':
     if len(sys.argv) < 2:
